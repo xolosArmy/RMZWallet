@@ -40,6 +40,11 @@ const sections: MoreSection[] = [
     id: 'seguridad',
     title: 'Seguridad',
     items: [
+      {
+        title: 'Firmar y verificar mensajes',
+        description: 'Firma mensajes con tu identidad canónica o verifica comprobantes TW-MSG-V1 offline.',
+        to: '/sign-verify'
+      },
       { title: 'Configuración', description: 'Revisa preferencias y estado local de la wallet.', to: '/settings' },
       {
         title: 'Ver frase de recuperación',

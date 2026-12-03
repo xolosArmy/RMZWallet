@@ -7,6 +7,7 @@ import SendXEC from './routes/SendXEC'
 import SendFirma from './routes/SendFirma'
 import RegisterAlias from './routes/RegisterAlias'
 import More from './routes/More'
+import SignVerify from './routes/SignVerify'
 import Receive from './routes/Receive'
 import Settings from './routes/Settings'
 import Onboarding, { CreateWallet, ImportWallet, ReadOnlyWallet, UnlockWallet } from './routes/Onboarding'
@@ -74,6 +75,7 @@ function App() {
           <Route path="/connect/sign-message" element={<ConnectRequest />} />
           <Route path="/walletconnect" element={<WalletConnect />} />
           <Route path="/more" element={<More />} />
+          <Route path="/sign-verify" element={<SignVerify />} />
           <Route path="/external-sign" element={<ExternalSignDisabled />} />
           <Route path="/multisig" element={<VaultDashboard />} />
           <Route path="/multisig/create" element={<CreateVault />} />

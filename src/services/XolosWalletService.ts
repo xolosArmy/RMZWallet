@@ -308,6 +308,17 @@ export interface X402AuthorizationSignature {
   publicKey: string
 }
 
+export type WalletSigningSessionSnapshot = Readonly<{
+  sessionEpoch: number
+  isReady: boolean
+  isUnlocked: boolean
+  accountId: string | null
+  address: string | null
+  publicKey: string | null
+  profileId: DerivationProfileId
+  hdPath: string | null
+}>
+
 export type AliasRegistrationEstimate = {
   protocolFeeSats: number
   networkFeeSats: number
@@ -411,6 +422,8 @@ export class XolosWalletService {
   private rmzDecimals: number | null = null
   private rmzDecimalsPromise: Promise<number> | null = null
   private pendingAliasReservationExcludedTxids: string[] = []
+  private sessionEpoch = 0
+  private readonly sessionListeners = new Set<() => void>()
 
   private constructor() {
     this.encryptedMnemonic = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_MNEMONIC) : null
@@ -438,6 +451,69 @@ export class XolosWalletService {
     this.walletActivationInFlight = false
   }
 
+  private bumpSessionEpoch(): void {
+    this.sessionEpoch += 1
+    for (const listener of this.sessionListeners) {
+      try {
+        listener()
+      } catch {
+        // Isolate session observers from service lifecycle transitions.
+      }
+    }
+  }
+
+  getSessionEpoch(): number {
+    return this.sessionEpoch
+  }
+
+  subscribeSessionEpoch(listener: () => void): () => void {
+    this.sessionListeners.add(listener)
+    return () => {
+      this.sessionListeners.delete(listener)
+    }
+  }
+
+  getSigningSessionSnapshot(): WalletSigningSessionSnapshot {
+    const isReady = Boolean(this.wallet && this.isReady && this.activeAccountState)
+    const isUnlocked = Boolean(isReady && this.decryptedMnemonic)
+    if (!isReady) {
+      return Object.freeze({
+        sessionEpoch: this.sessionEpoch,
+        isReady: false,
+        isUnlocked: false,
+        accountId: null,
+        address: null,
+        publicKey: null,
+        profileId: this.activeProfileId,
+        hdPath: null
+      })
+    }
+    try {
+      const owner = this.getCanonicalReceiveOwner()
+      return Object.freeze({
+        sessionEpoch: this.sessionEpoch,
+        isReady: true,
+        isUnlocked,
+        accountId: `${owner.profileId}:${owner.hdPath}:${owner.address}`,
+        address: owner.address,
+        publicKey: owner.publicKeyHex,
+        profileId: owner.profileId,
+        hdPath: owner.hdPath
+      })
+    } catch {
+      return Object.freeze({
+        sessionEpoch: this.sessionEpoch,
+        isReady: false,
+        isUnlocked: false,
+        accountId: null,
+        address: null,
+        publicKey: null,
+        profileId: this.activeProfileId,
+        hdPath: null
+      })
+    }
+  }
+
   private buildWallet(profileId: DerivationProfileId) {
     this.activeProfileId = profileId
     this.isReady = false
@@ -451,6 +527,7 @@ export class XolosWalletService {
     this.scanPromiseGapLimit = null
     this.hdAddressCache = []
     this.activeAccountState = null
+    this.bumpSessionEpoch()
     return this.wallet
   }
 
@@ -546,6 +623,7 @@ export class XolosWalletService {
     this.scanPromiseGapLimit = null
     this.ensureHdAddressCache(this.getEffectiveGapLimit())
     if (persistProfile) this.persistActiveProfile()
+    this.bumpSessionEpoch()
   }
 
   private ensureReady() {
@@ -728,6 +806,7 @@ export class XolosWalletService {
       this.scanPromise = null
       this.scanPromiseGapLimit = null
       this.ensureHdAddressCache(this.getEffectiveGapLimit())
+      this.bumpSessionEpoch()
       return this.decryptedMnemonic || ''
     } finally {
       this.releaseWalletActivation()
@@ -880,6 +959,7 @@ export class XolosWalletService {
       const { plainText, migratedCipherText } = await this.decryptStoredMnemonic(password)
       this.persistMigratedStoredMnemonic(migratedCipherText)
       this.decryptedMnemonic = plainText
+      this.bumpSessionEpoch()
     } finally {
       this.releaseWalletActivation()
     }
@@ -1013,6 +1093,7 @@ export class XolosWalletService {
           this.hdAddressCache = previousState.hdAddressCache
           this.activeProfileId = previousState.activeProfileId
           this.activeAccountState = previousState.activeAccountState
+          this.bumpSessionEpoch()
 
           if (previousProfileMetadata !== undefined && typeof window !== 'undefined') {
             try {
@@ -1090,6 +1171,7 @@ export class XolosWalletService {
       this.activeAccountState = null
       this.rmzDecimals = null
       this.rmzDecimalsPromise = null
+      this.bumpSessionEpoch()
     } finally {
       this.releaseWalletActivation()
     }
