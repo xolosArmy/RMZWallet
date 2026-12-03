@@ -96,7 +96,7 @@ export function verifyEcashSignedMessage(input: {
     if (recoveredPubkey.length !== 33) {
       return Object.freeze({
         ok: false,
-        code: 'VERIFICATION_FAILED',
+        code: 'INVALID_SIGNATURE',
         reason: 'Recovered public key is not a 33-byte compressed secp256k1 key.'
       })
     }
@@ -105,7 +105,7 @@ export function verifyEcashSignedMessage(input: {
   } catch {
     return Object.freeze({
       ok: false,
-      code: 'VERIFICATION_FAILED',
+      code: 'INVALID_SIGNATURE',
       reason: 'Signature could not be cryptographically recovered.'
     })
   }
@@ -113,7 +113,7 @@ export function verifyEcashSignedMessage(input: {
   if (recoveredHash160Hex !== addressCheck.value.hash160Hex) {
     return Object.freeze({
       ok: false,
-      code: 'VERIFICATION_FAILED',
+      code: 'INVALID_SIGNATURE',
       reason: 'Recovered public key hash does not match the claimed eCash P2PKH address.'
     })
   }
@@ -127,7 +127,7 @@ export function verifyEcashSignedMessage(input: {
   if (!canonicalVerifyOk) {
     return Object.freeze({
       ok: false,
-      code: 'VERIFICATION_FAILED',
+      code: 'INVALID_SIGNATURE',
       reason: 'Canonical ecash-lib verifyMsg check failed.'
     })
   }
@@ -136,7 +136,7 @@ export function verifyEcashSignedMessage(input: {
     if (recoveredPublicKeyHex !== expectedPubKeyNormalized) {
       return Object.freeze({
         ok: false,
-        code: 'VERIFICATION_FAILED',
+        code: 'INVALID_SIGNATURE',
         reason: 'Recovered public key does not match the declared publicKey field.'
       })
     }
@@ -144,7 +144,7 @@ export function verifyEcashSignedMessage(input: {
     if (expectedPubKeyHash160 !== addressCheck.value.hash160Hex) {
       return Object.freeze({
         ok: false,
-        code: 'VERIFICATION_FAILED',
+        code: 'INVALID_SIGNATURE',
         reason: 'Declared publicKey does not derive the declared eCash P2PKH address.'
       })
     }

@@ -44,7 +44,7 @@ export type SignVerifyErrorCode =
   | 'SIGN_DISCARDED_STALE_SESSION'
   | 'SIGN_CONSENT_ALREADY_CONSUMED'
   | 'SELF_VERIFY_FAILED'
-  | 'VERIFICATION_FAILED'
+  | 'INVALID_SIGNATURE'
 
 export type PortableSignedMessageReceipt = Readonly<{
   format: typeof PORTABLE_RECEIPT_FORMAT

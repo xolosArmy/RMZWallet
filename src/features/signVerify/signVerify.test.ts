@@ -19,6 +19,8 @@ import {
   PORTABLE_RECEIPT_SCHEME,
   PORTABLE_RECEIPT_VERSION,
   createConsentHandle,
+  decodePortableReceiptJsonBytes,
+  decodeRawMessageUtf8Bytes,
   executeConsentedSign,
   inspectMessageForConsent,
   parseStrictPortableReceipt,
@@ -332,7 +334,7 @@ describe('TW-SIGN-VERIFY-01 core cryptography, strict parser, and session securi
     })
     const mismatchRes = verifyPortableReceiptJson(mismatchedPubKeyJson)
     expect(mismatchRes.ok).toBe(false)
-    if (!mismatchRes.ok) expect(mismatchRes.code).toBe('VERIFICATION_FAILED')
+    if (!mismatchRes.ok) expect(mismatchRes.code).toBe('INVALID_SIGNATURE')
   })
 
   test('P1-01: sessionEpoch derives from canonical XolosWalletService lifecycle and exposes no secrets', () => {
@@ -533,5 +535,97 @@ describe('TW-SIGN-VERIFY-01 core cryptography, strict parser, and session securi
     // Concatenating raw tokens MUST reconstruct exact original string byte-for-byte
     const reconstructed = inspection.tokens.map((t) => t.raw).join('')
     expect(reconstructed).toBe(tricky)
+  })
+
+  test('FIX-01: Preserves leading UTF-8 BOM (0xEF 0xBB 0xBF -> U+FEFF) across decode, inspection, signing, self-verify, and receipt round-trip', async () => {
+    activateSyntheticWallet(SYNTHETIC_MNEMONIC_A, ECASH_STANDARD_PROFILE_ID)
+    const snapshot = xolosWalletService.getSigningSessionSnapshot()
+
+    const payloadBytes = new TextEncoder().encode('BOM exact payload\r\nline 2')
+    const rawWithBomBytes = new Uint8Array(3 + payloadBytes.length)
+    rawWithBomBytes.set([0xef, 0xbb, 0xbf], 0)
+    rawWithBomBytes.set(payloadBytes, 3)
+
+    // Raw message decoder preserves leading U+FEFF
+    const decodedMessage = decodeRawMessageUtf8Bytes(rawWithBomBytes)
+    expect(decodedMessage.charCodeAt(0)).toBe(0xfeff)
+    expect(decodedMessage).toBe('\uFEFFBOM exact payload\r\nline 2')
+
+    // Inspection explicitly surfaces leading BOM without mutating bytes
+    const inspection = inspectMessageForConsent(decodedMessage)
+    expect(inspection.hasLeadingBom).toBe(true)
+    expect(inspection.hasInvisibleChars).toBe(true)
+    expect(inspection.tokens[0]?.label).toBe('[BOM/ZWNBSP U+FEFF]')
+    expect(inspection.tokens.map((t) => t.raw).join('')).toBe(decodedMessage)
+
+    // Sign -> Self-Verify -> Serialize -> Decode Receipt JSON -> Verify Receipt
+    const signature = await xolosWalletService.signMessage(decodedMessage)
+    const selfVerified = selfVerifySignedArtifact({
+      address: snapshot.address!,
+      publicKey: snapshot.publicKey!,
+      rawMessage: decodedMessage,
+      signature
+    })
+    expect(selfVerified.ok).toBe(true)
+    if (!selfVerified.ok) return
+
+    const receiptBytes = new TextEncoder().encode(selfVerified.receiptJson)
+    const decodedReceiptJson = decodePortableReceiptJsonBytes(receiptBytes)
+    const reVerified = verifyPortableReceiptJson(decodedReceiptJson)
+    expect(reVerified.ok).toBe(true)
+    if (reVerified.ok) {
+      expect(reVerified.receipt.message).toBe(decodedMessage)
+      expect(reVerified.receipt.message.charCodeAt(0)).toBe(0xfeff)
+    }
+
+    // Stripping the leading BOM MUST invalidate the signature (INVALID_SIGNATURE)
+    const strippedResult = verifyEcashSignedMessage({
+      address: snapshot.address!,
+      message: decodedMessage.slice(1),
+      signature,
+      expectedPublicKey: snapshot.publicKey!
+    })
+    expect(strippedResult.ok).toBe(false)
+    if (!strippedResult.ok) expect(strippedResult.code).toBe('INVALID_SIGNATURE')
+
+    // Adding a leading BOM to a non-BOM signed message MUST invalidate the signature (INVALID_SIGNATURE)
+    const plainMsg = 'No BOM original'
+    const plainSig = await xolosWalletService.signMessage(plainMsg)
+    const addedBomResult = verifyEcashSignedMessage({
+      address: snapshot.address!,
+      message: `\uFEFF${plainMsg}`,
+      signature: plainSig,
+      expectedPublicKey: snapshot.publicKey!
+    })
+    expect(addedBomResult.ok).toBe(false)
+    if (!addedBomResult.ok) expect(addedBomResult.code).toBe('INVALID_SIGNATURE')
+
+    // Receipt JSON file with a raw leading UTF-8 BOM before '{' is rejected fail-closed per RFC 8259
+    const bomPrefixedJsonBytes = new Uint8Array(3 + receiptBytes.length)
+    bomPrefixedJsonBytes.set([0xef, 0xbb, 0xbf], 0)
+    bomPrefixedJsonBytes.set(receiptBytes, 3)
+    const bomJsonResult = parseStrictPortableReceipt(decodePortableReceiptJsonBytes(bomPrefixedJsonBytes))
+    expect(bomJsonResult.ok).toBe(false)
+    if (!bomJsonResult.ok) expect(bomJsonResult.code).toBe('MALFORMED_INPUT: INVALID_JSON')
+  })
+
+  test('Cashtab <=200 char synthetic cross-verification vector (ecash-standard-1899 receive/0)', async () => {
+    activateSyntheticWallet(SYNTHETIC_MNEMONIC_A, ECASH_STANDARD_PROFILE_ID)
+    const snapshot = xolosWalletService.getSigningSessionSnapshot()
+    const message = 'Tonalli TW-SIGN-VERIFY-01 Cashtab interop vector (synthetic keypair)'
+    expect(message.length).toBeLessThanOrEqual(200)
+
+    const signature = await xolosWalletService.signMessage(message)
+    expect(snapshot.address).toBe('ecash:qrwzys2q6xq98vwz0kjn6ulu5m6yljr5fyc909kalg')
+    expect(snapshot.publicKey).toBe('03ee1364cd7af3a9ffbbbd886388776a6f92a7b8dd986f6a8578885e4b856f7bfb')
+    expect(verifyMsg(message, signature, snapshot.address!, ECASH_SIGNED_MESSAGE_PREFIX)).toBe(true)
+    expect(
+      verifyEcashSignedMessage({
+        address: snapshot.address!,
+        message,
+        signature,
+        expectedPublicKey: snapshot.publicKey!
+      }).ok
+    ).toBe(true)
   })
 })

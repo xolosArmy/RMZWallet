@@ -15,6 +15,7 @@ export type InspectedMessageToken = Readonly<{
 
 export type MessageVisualInspection = Readonly<{
   tokens: readonly InspectedMessageToken[]
+  hasLeadingBom: boolean
   hasLeadingWhitespace: boolean
   hasTrailingWhitespace: boolean
   hasBidiControls: boolean
@@ -281,7 +282,11 @@ export function inspectMessageForConsent(rawMessage: string): MessageVisualInspe
 
   flushText()
 
+  const hasLeadingBom = codePoints.length > 0 && codePoints[0].cp === 0xfeff
   const warningFlags: string[] = []
+  if (hasLeadingBom) {
+    warningFlags.push('Comienza con UTF-8 BOM / ZWNBSP (U+FEFF); se preservará exactamente en los bytes firmados.')
+  }
   if (hasBidiControls) {
     warningFlags.push('Contiene controles bidireccionales Unicode (Bidi override/isolate) que pueden alterar el orden visual del texto.')
   }
@@ -300,6 +305,7 @@ export function inspectMessageForConsent(rawMessage: string): MessageVisualInspe
 
   return Object.freeze({
     tokens: Object.freeze(tokens),
+    hasLeadingBom,
     hasLeadingWhitespace,
     hasTrailingWhitespace,
     hasBidiControls,

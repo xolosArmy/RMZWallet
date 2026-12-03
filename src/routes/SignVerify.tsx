@@ -6,6 +6,8 @@ import {
   MAX_MESSAGE_UTF8_BYTES,
   MAX_RECEIPT_JSON_UTF8_BYTES,
   createConsentHandle,
+  decodePortableReceiptJsonBytes,
+  decodeRawMessageUtf8Bytes,
   executeConsentedSign,
   parseStrictPortableReceipt,
   validateRawMessage,
@@ -25,11 +27,6 @@ import {
 type ActiveTab = 'sign' | 'verify'
 type VerifyMode = 'receipt' | 'manual'
 
-function decodeStrictFileUtf8(buffer: ArrayBuffer): string {
-  const decoder = new TextDecoder('utf-8', { fatal: true })
-  return decoder.decode(buffer)
-}
-
 export default function SignVerify() {
   // Deliberately ignore all URL query/hash parameters (zero prefill, zero auto-sign).
   const [session, setSession] = useState<WalletSigningSessionSnapshot>(() =>
@@ -41,6 +38,9 @@ export default function SignVerify() {
 
   // Monotonic local view generation incremented on unmount or session boundary change.
   const viewGenerationRef = useRef<number>(1)
+  // Monotonic request tokens to invalidate stale async file loads & verification calls (FIX-02).
+  const verificationRequestIdRef = useRef<number>(0)
+  const signFileRequestIdRef = useRef<number>(0)
 
   // Sign tab state
   const [signMessageInput, setSignMessageInput] = useState<string>('')
@@ -61,6 +61,7 @@ export default function SignVerify() {
     useState<PortableReceiptVerificationResult | null>(null)
 
   const [manualAddress, setManualAddress] = useState<string>('')
+  const [manualPublicKey, setManualPublicKey] = useState<string>('')
   const [manualMessageInput, setManualMessageInput] = useState<string>('')
   const [manualRawFileMessage, setManualRawFileMessage] = useState<string | null>(null)
   const [manualRawFileName, setManualRawFileName] = useState<string | null>(null)
@@ -73,6 +74,13 @@ export default function SignVerify() {
     setSignedResult(null)
     setConsentHandle(null)
     setCopyFeedback(null)
+  }, [])
+
+  // FIX-02: Immediately invalidate any displayed verification result & in-flight verification requests.
+  const invalidateVerificationResults = useCallback(() => {
+    verificationRequestIdRef.current += 1
+    setReceiptVerifyResult(null)
+    setManualVerifyResult(null)
   }, [])
 
   // Track canonical XolosWalletService sessionEpoch and identity transitions (P1-01, P1-05).
@@ -99,6 +107,8 @@ export default function SignVerify() {
     return () => {
       unsubscribe()
       viewGenerationRef.current += 1
+      verificationRequestIdRef.current += 1
+      signFileRequestIdRef.current += 1
     }
   }, [clearSigningArtifacts])
 
@@ -110,10 +120,25 @@ export default function SignVerify() {
     return validateRawMessage(effectiveSignMessage)
   }, [effectiveSignMessage])
 
+  const handleTabChange = (nextTab: ActiveTab) => {
+    if (nextTab !== activeTab) {
+      invalidateVerificationResults()
+      setActiveTab(nextTab)
+    }
+  }
+
+  const handleVerifyModeChange = (nextMode: VerifyMode) => {
+    if (nextMode !== verifyMode) {
+      invalidateVerificationResults()
+      setVerifyMode(nextMode)
+    }
+  }
+
   const handleSignFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    const reqId = (signFileRequestIdRef.current += 1)
     setSignError(null)
     clearSigningArtifacts()
     if (file.size > MAX_MESSAGE_UTF8_BYTES) {
@@ -122,7 +147,9 @@ export default function SignVerify() {
     }
     try {
       const buffer = await file.arrayBuffer()
-      const exactText = decodeStrictFileUtf8(buffer)
+      if (signFileRequestIdRef.current !== reqId) return
+      // FIX-01: Preserve leading UTF-8 BOM (0xEF 0xBB 0xBF -> U+FEFF) on raw message files.
+      const exactText = decodeRawMessageUtf8Bytes(buffer)
       const check = validateRawMessage(exactText)
       if (!check.ok) {
         setSignError(`${check.code}: ${check.reason}`)
@@ -131,6 +158,7 @@ export default function SignVerify() {
       setSignRawFileMessage(exactText)
       setSignRawFileName(file.name)
     } catch {
+      if (signFileRequestIdRef.current !== reqId) return
       setSignError('MALFORMED_INPUT: INVALID_UNICODE (el archivo no es UTF-8 válido).')
     }
   }
@@ -238,25 +266,42 @@ export default function SignVerify() {
   }
 
   // Verify tab handlers (100% offline, exact bytes preserved in immutable state)
-  const handleVerifyReceiptJson = (rawJson: string, sourceFileName: string | null = null) => {
+  const runReceiptVerification = (
+    rawJson: string,
+    sourceFileName: string | null,
+    reqId: number
+  ) => {
     const parsed = parseStrictPortableReceipt(rawJson)
+    if (verificationRequestIdRef.current !== reqId) return
     if (!parsed.ok) {
       setLoadedReceipt(null)
       setLoadedReceiptName(sourceFileName)
       setReceiptVerifyResult(parsed)
       return
     }
+    const verified = verifyPortableReceiptJson(rawJson)
+    if (verificationRequestIdRef.current !== reqId) return
     setLoadedReceipt(parsed.value)
     setLoadedReceiptName(sourceFileName)
-    setReceiptVerifyResult(verifyPortableReceiptJson(rawJson))
+    setReceiptVerifyResult(verified)
+  }
+
+  const handleVerifyReceiptJson = (rawJson: string, sourceFileName: string | null = null) => {
+    const reqId = (verificationRequestIdRef.current += 1)
+    runReceiptVerification(rawJson, sourceFileName, reqId)
   }
 
   const handleReceiptFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    // FIX-02: Invalidate any prior result immediately and tag this async load with a monotonic token.
+    const reqId = (verificationRequestIdRef.current += 1)
+    setReceiptVerifyResult(null)
+    setLoadedReceipt(null)
+    setLoadedReceiptName(null)
+
     if (file.size > MAX_RECEIPT_JSON_UTF8_BYTES) {
-      setLoadedReceipt(null)
       setLoadedReceiptName(file.name)
       setReceiptVerifyResult(
         Object.freeze({
@@ -269,10 +314,13 @@ export default function SignVerify() {
     }
     try {
       const buffer = await file.arrayBuffer()
-      const rawJson = decodeStrictFileUtf8(buffer)
+      if (verificationRequestIdRef.current !== reqId) return
+      // FIX-01: Decode Portable Receipt JSON strictly per RFC 8259 (separate from raw message decoder).
+      const rawJson = decodePortableReceiptJsonBytes(buffer)
       setReceiptJsonInput('')
-      handleVerifyReceiptJson(rawJson, file.name)
+      runReceiptVerification(rawJson, file.name, reqId)
     } catch {
+      if (verificationRequestIdRef.current !== reqId) return
       setLoadedReceipt(null)
       setLoadedReceiptName(file.name)
       setReceiptVerifyResult(
@@ -285,11 +333,21 @@ export default function SignVerify() {
     }
   }
 
+  const handleClearReceiptFile = () => {
+    invalidateVerificationResults()
+    setLoadedReceipt(null)
+    setLoadedReceiptName(null)
+    setReceiptJsonInput('')
+  }
+
   const handleManualMessageFileUpload = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
+    // FIX-02: Invalidate stale verification result immediately and guard against async races.
+    const reqId = (verificationRequestIdRef.current += 1)
     setManualVerifyResult(null)
+
     if (file.size > MAX_MESSAGE_UTF8_BYTES) {
       setManualVerifyResult(
         Object.freeze({
@@ -302,10 +360,13 @@ export default function SignVerify() {
     }
     try {
       const buffer = await file.arrayBuffer()
-      const exactText = decodeStrictFileUtf8(buffer)
+      if (verificationRequestIdRef.current !== reqId) return
+      // FIX-01: Preserve leading UTF-8 BOM (0xEF 0xBB 0xBF -> U+FEFF) on raw message files.
+      const exactText = decodeRawMessageUtf8Bytes(buffer)
       setManualRawFileMessage(exactText)
       setManualRawFileName(file.name)
     } catch {
+      if (verificationRequestIdRef.current !== reqId) return
       setManualVerifyResult(
         Object.freeze({
           ok: false,
@@ -317,11 +378,14 @@ export default function SignVerify() {
   }
 
   const handleVerifyManual = () => {
+    const reqId = (verificationRequestIdRef.current += 1)
     const result = verifyEcashSignedMessage({
       address: manualAddress,
       message: effectiveManualMessage,
-      signature: manualSignature
+      signature: manualSignature,
+      expectedPublicKey: manualPublicKey.length > 0 ? manualPublicKey : undefined
     })
+    if (verificationRequestIdRef.current !== reqId) return
     setManualVerifyResult(result)
   }
 
@@ -345,7 +409,7 @@ export default function SignVerify() {
           role="tab"
           aria-selected={activeTab === 'sign'}
           className={`cta ${activeTab === 'sign' ? '' : 'ghost'}`}
-          onClick={() => setActiveTab('sign')}
+          onClick={() => handleTabChange('sign')}
           data-testid="tab-sign"
         >
           Firmar mensaje
@@ -355,7 +419,7 @@ export default function SignVerify() {
           role="tab"
           aria-selected={activeTab === 'verify'}
           className={`cta ${activeTab === 'verify' ? '' : 'ghost'}`}
-          onClick={() => setActiveTab('verify')}
+          onClick={() => handleTabChange('verify')}
           data-testid="tab-verify"
         >
           Verificar (Offline)
@@ -408,6 +472,7 @@ export default function SignVerify() {
                     type="button"
                     className="cta ghost"
                     onClick={() => {
+                      signFileRequestIdRef.current += 1
                       setSignRawFileMessage(null)
                       setSignRawFileName(null)
                       clearSigningArtifacts()
@@ -436,10 +501,11 @@ export default function SignVerify() {
 
               <div style={{ marginBottom: 12 }}>
                 <label htmlFor="sign-file-upload" className="muted">
-                  O cargar archivo UTF-8 exacto (preserva CRLF / bytes exactos):
+                  O cargar archivo UTF-8 exacto (preserva BOM / CRLF / bytes exactos):
                 </label>{' '}
                 <input
                   id="sign-file-upload"
+                  data-testid="sign-file-upload"
                   type="file"
                   onChange={(e) => void handleSignFileUpload(e)}
                 />
@@ -552,7 +618,7 @@ export default function SignVerify() {
             <button
               type="button"
               className={`cta ${verifyMode === 'receipt' ? '' : 'ghost'}`}
-              onClick={() => setVerifyMode('receipt')}
+              onClick={() => handleVerifyModeChange('receipt')}
               data-testid="verify-mode-receipt"
             >
               Comprobante Portable (TW-MSG-V1)
@@ -560,7 +626,7 @@ export default function SignVerify() {
             <button
               type="button"
               className={`cta ${verifyMode === 'manual' ? '' : 'ghost'}`}
-              onClick={() => setVerifyMode('manual')}
+              onClick={() => handleVerifyModeChange('manual')}
               data-testid="verify-mode-manual"
             >
               Verificación manual
@@ -586,7 +652,12 @@ export default function SignVerify() {
                 data-testid="receipt-json-input"
                 rows={7}
                 value={receiptJsonInput}
-                onChange={(e) => setReceiptJsonInput(e.target.value)}
+                onChange={(e) => {
+                  invalidateVerificationResults()
+                  setLoadedReceipt(null)
+                  setLoadedReceiptName(null)
+                  setReceiptJsonInput(e.target.value)
+                }}
                 placeholder='{"format":"tonalli-signed-message","version":"1.0",...}'
                 style={{ width: '100%', marginTop: 6 }}
               />
@@ -600,6 +671,16 @@ export default function SignVerify() {
                 >
                   Verificar comprobante
                 </button>
+                {(loadedReceipt || receiptJsonInput.length > 0) && (
+                  <button
+                    type="button"
+                    className="cta ghost"
+                    onClick={handleClearReceiptFile}
+                    data-testid="clear-receipt-button"
+                  >
+                    Limpiar
+                  </button>
+                )}
               </div>
 
               {loadedReceipt && (
@@ -638,7 +719,7 @@ export default function SignVerify() {
                 >
                   {receiptVerifyResult.ok ? (
                     <div>
-                      <strong>VÁLIDA</strong> — Firma verificada criptográficamente.
+                      <strong>VALID_SIGNATURE</strong> — Firma verificada criptográficamente (VÁLIDA).
                       <div>Dirección: <code>{receiptVerifyResult.receipt.address}</code></div>
                       <div>Llave pública recuperada: <code>{receiptVerifyResult.recoveredPublicKey}</code></div>
                       <div>SHA-256 mensaje: <code>{receiptVerifyResult.messageSha256Hex}</code> ({receiptVerifyResult.messageByteLength} bytes)</div>
@@ -662,8 +743,27 @@ export default function SignVerify() {
                   data-testid="manual-address-input"
                   type="text"
                   value={manualAddress}
-                  onChange={(e) => setManualAddress(e.target.value)}
+                  onChange={(e) => {
+                    invalidateVerificationResults()
+                    setManualAddress(e.target.value)
+                  }}
                   placeholder="ecash:q..."
+                  style={{ width: '100%', marginTop: 4 }}
+                />
+              </div>
+
+              <div style={{ marginBottom: 10 }}>
+                <label htmlFor="manual-pubkey-input">Llave pública comprimida (opcional, 66 hex 02/03):</label>
+                <input
+                  id="manual-pubkey-input"
+                  data-testid="manual-pubkey-input"
+                  type="text"
+                  value={manualPublicKey}
+                  onChange={(e) => {
+                    invalidateVerificationResults()
+                    setManualPublicKey(e.target.value)
+                  }}
+                  placeholder="02... / 03..."
                   style={{ width: '100%', marginTop: 4 }}
                 />
               </div>
@@ -689,9 +789,9 @@ export default function SignVerify() {
                     type="button"
                     className="cta ghost"
                     onClick={() => {
+                      invalidateVerificationResults()
                       setManualRawFileMessage(null)
                       setManualRawFileName(null)
-                      setManualVerifyResult(null)
                     }}
                   >
                     Quitar archivo y escribir mensaje
@@ -705,7 +805,10 @@ export default function SignVerify() {
                     data-testid="manual-message-input"
                     rows={4}
                     value={manualMessageInput}
-                    onChange={(e) => setManualMessageInput(e.target.value)}
+                    onChange={(e) => {
+                      invalidateVerificationResults()
+                      setManualMessageInput(e.target.value)
+                    }}
                     placeholder="Mensaje exacto a verificar..."
                     style={{ width: '100%', marginTop: 4 }}
                   />
@@ -714,7 +817,7 @@ export default function SignVerify() {
 
               <div style={{ marginBottom: 10 }}>
                 <label htmlFor="manual-file-upload" className="muted">
-                  O cargar archivo UTF-8 exacto (preserva CRLF):
+                  O cargar archivo UTF-8 exacto (preserva BOM / CRLF):
                 </label>{' '}
                 <input
                   id="manual-file-upload"
@@ -739,7 +842,10 @@ export default function SignVerify() {
                   data-testid="manual-signature-input"
                   type="text"
                   value={manualSignature}
-                  onChange={(e) => setManualSignature(e.target.value)}
+                  onChange={(e) => {
+                    invalidateVerificationResults()
+                    setManualSignature(e.target.value)
+                  }}
                   placeholder="Base64..."
                   style={{ width: '100%', marginTop: 4 }}
                 />
@@ -765,7 +871,7 @@ export default function SignVerify() {
                 >
                   {manualVerifyResult.ok ? (
                     <div>
-                      <strong>VÁLIDA</strong> — Firma verificada criptográficamente.
+                      <strong>VALID_SIGNATURE</strong> — Firma verificada criptográficamente (VÁLIDA).
                       <div>Dirección: <code>{manualVerifyResult.address}</code></div>
                       <div>Llave pública recuperada: <code>{manualVerifyResult.recoveredPublicKey}</code></div>
                       <div>SHA-256 mensaje: <code>{manualVerifyResult.messageSha256Hex}</code> ({manualVerifyResult.messageByteLength} bytes)</div>

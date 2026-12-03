@@ -7,6 +7,25 @@ import {
 } from './constants'
 
 const utf8Encoder = new TextEncoder()
+const rawMessageUtf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+const receiptJsonUtf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+/**
+ * Decodes raw message UTF-8 bytes while preserving any leading UTF-8 BOM
+ * (0xEF 0xBB 0xBF -> U+FEFF) verbatim (FIX-01).
+ */
+export function decodeRawMessageUtf8Bytes(input: ArrayBuffer | Uint8Array): string {
+  return rawMessageUtf8Decoder.decode(input)
+}
+
+/**
+ * Decodes Portable Receipt (TW-MSG-V1) JSON bytes strictly per RFC 8259
+ * without silently stripping a leading BOM (fail-closed if a BOM precedes '{')
+ * while preserving any U+FEFF or \uFEFF inside the JSON "message" field.
+ */
+export function decodePortableReceiptJsonBytes(input: ArrayBuffer | Uint8Array): string {
+  return receiptJsonUtf8Decoder.decode(input)
+}
 
 export type ValidationOk<T> = Readonly<{ ok: true; value: T }>
 export type ValidationErr = Readonly<{ ok: false; code: SignVerifyErrorCode; reason: string }>
