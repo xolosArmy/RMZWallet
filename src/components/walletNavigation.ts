@@ -15,6 +15,7 @@ const morePaths = new Set([
   '/multisig',
   '/walletconnect',
   '/scan',
+  '/sign-verify',
   '/settings',
   '/reveal-seed',
   '/x402-demo',
