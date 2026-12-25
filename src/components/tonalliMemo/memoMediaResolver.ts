@@ -116,9 +116,15 @@ export function classifyRawMediaUrl(rawUrl: unknown): SupportedMediaRef | null {
 }
 
 export function extractSupportedMediaRef(memoText: string): SupportedMediaRef | null {
-  for (const segment of parseRichTextSegments(memoText)) {
+  const segments = parseRichTextSegments(memoText)
+  for (const [index, segment] of segments.entries()) {
     if (segment.type !== 'link' || typeof segment.content !== 'string' ||
         typeof segment.href !== 'string' || segment.content !== segment.href) continue
+
+    // The parser separates terminal punctuation, including an empty query delimiter.
+    const next = segments[index + 1]
+    if (next?.type === 'text' && next.content.startsWith('?')) continue
+
     const ref = classifyRawMediaUrl(segment.content)
     if (ref) return ref
   }

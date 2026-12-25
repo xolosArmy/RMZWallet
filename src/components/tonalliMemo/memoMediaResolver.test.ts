@@ -166,6 +166,51 @@ describe('raw media URL classification', () => {
 })
 
 describe('rich-text extraction', () => {
+  const jpg = 'https://i.imgur.com/Ab123.jpg'
+
+  function expectExtractedUrl(memo: string, expected: string | null) {
+    const ref = extractSupportedMediaRef(memo)
+    if (expected === null) expect(ref).toBeNull()
+    else expect(ref).toMatchObject({ rawUrl: expected, canonicalUrl: expected })
+  }
+
+  it.each([
+    [watch, watch],
+    [watch + '?', null],
+    [watch + '?start=12s', null],
+    [watch + '#', null],
+    [watch + '#t=12', null],
+    [watch + '.', watch],
+    [`(${watch})`, watch],
+    [jpg + '?', null],
+    [jpg + '#', null],
+    [`${watch}? ${jpg}`, jpg],
+    [`${jpg}? ${watch}`, watch]
+  ] as const)('C08 D01 R1 extracts from %s with the real parser', (memo, expected) => {
+    if (memo === watch + '?' || memo === jpg + '?') {
+      const url = memo === watch + '?' ? watch : jpg
+      expect(parser.parseRichTextSegments(memo)).toEqual([
+        { type: 'link', content: url, href: url },
+        { type: 'text', content: '?' }
+      ])
+    }
+    expectExtractedUrl(memo, expected)
+  })
+
+  describe.each([[watch, jpg], [jpg, watch]])('C08 D01 R2 adjacency for %s', (url, other) => {
+    it.each([
+      [url + '??', null],
+      [url + '?!', null],
+      [url + '?.', null],
+      [`(${url}?)`, null],
+      [`(${url})?`, url],
+      [`${url} ?`, url],
+      [`${url}? ${url}`, url],
+      [`${url}?\n${other}`, other],
+      [`${url}? ${other}?`, null]
+    ] as const)('extracts from %s', expectExtractedUrl)
+  })
+
   it('C15 D04 skips plain text and unsupported links, returning only the first supported link', () => {
     expect(extractSupportedMediaRef('')).toBeNull()
     expect(extractSupportedMediaRef('Sin medios https://example.org/test')).toBeNull()
@@ -189,7 +234,7 @@ describe('rich-text extraction', () => {
   })
 
   it('C16 O02 delegates terminal punctuation and rejects normalized href mismatches', () => {
-    for (const suffix of [')', '.', ',', '!', '?', ';', ':']) {
+    for (const suffix of [')', '.', ',', '!', ';', ':']) {
       const prefix = suffix === ')' ? 'Mira (' : 'Mira '
       const memo = prefix + watch + suffix
       expect(parser.parseRichTextSegments(memo)).toEqual([
