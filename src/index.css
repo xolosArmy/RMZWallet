@@ -595,7 +595,7 @@ textarea:focus-visible {
 .tx-item { padding: 12px; border-radius: var(--radius-lg); border: 1px solid var(--color-border); background: rgba(249, 248, 246, 0.03); }
 .tx-meta { margin: 8px 0 0; }
 .tx-opreturn { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
-.tx-message { margin: 0; color: var(--text); word-break: break-word; }
+.tx-message { margin: 0; color: var(--text); word-break: break-word; white-space: pre-wrap; }
 .tx-from { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .tx-address { font-family: 'JetBrains Mono', 'SFMono-Regular', monospace; padding: 4px 10px; border-radius: var(--radius-pill); background: rgba(249, 248, 246, 0.05); border: 1px dashed rgba(249, 248, 246, 0.22); word-break: break-all; }
 .tx-actions { display: flex; flex-wrap: wrap; gap: 8px; }

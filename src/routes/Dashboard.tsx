@@ -290,7 +290,8 @@ function Dashboard() {
     if (!message) return ''
     const trimmed = message.trim()
     if (!trimmed) return ''
-    const preview = trimmed.length > 40 ? `${trimmed.slice(0, 40).trim()}...` : trimmed
+    const characters = Array.from(trimmed)
+    const preview = characters.length > 40 ? characters.slice(0, 40).join('').trim() + '...' : trimmed
     return `re: ${preview}`
   }
 
@@ -424,7 +425,7 @@ function Dashboard() {
                   <span className="pill pill-ghost">
                     {tx.opReturnApp === 'tonalli' ? 'Mensaje Tonalli' : 'OP_RETURN'}
                   </span>
-                  <p className="tx-message">{tx.opReturnMessage}</p>
+                  <p className="tx-message" dir="auto">{tx.opReturnMessage}</p>
                   {tx.opReturnApp === 'tonalli' && (
                     <div className="tx-from">
                       <span className="muted">Firmante:</span>

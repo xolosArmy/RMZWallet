@@ -28,6 +28,8 @@ import { getChronik } from './ChronikClient'
 import { extractAliasFromOutputScript } from './aliasDiscovery'
 import { decryptWithPassword, encryptWithPassword } from './crypto'
 import type { DecryptPasswordResult } from './crypto'
+import { xecSendDestinationError } from '../utils/ecashAddress'
+import { prepareTonalliScript, TONALLI_PREFIX_HEX } from '../utils/opReturn'
 import { formatTokenAmount, parseTokenAmount } from '../utils/tokenFormat'
 import type {
   MinimalXecWallet,
@@ -395,11 +397,21 @@ type MinimalWalletCompatibilitySurface = MinimalXecWallet & {
   walletInfo?: WalletInfo & { hdPath?: string }
   keyDerivation?: CanonicalMnemonicDeriver
   sendXecLib?: { keyDerivation?: CanonicalMnemonicDeriver }
-  opReturn?: { keyDerivation?: CanonicalMnemonicDeriver }
+  opReturn?: {
+    keyDerivation?: CanonicalMnemonicDeriver
+    buildOpReturnScript?: (message: string, prefix: string) => Uint8Array
+  }
   hybridTokens?: {
     slpHandler?: { keyDerivation?: CanonicalMnemonicDeriver }
     alpHandler?: { keyDerivation?: CanonicalMnemonicDeriver }
   }
+}
+
+function encodeTonalliMessage(message: string, prefix: string) {
+  if (prefix !== TONALLI_PREFIX_HEX) throw new Error('Prefijo OP_RETURN no compatible.')
+  const script = prepareTonalliScript(message)
+  if (!script) throw new Error('Mensaje OP_RETURN vacío.')
+  return script
 }
 
 const INDEPENDENT_ALIAS_UTXO_ERROR =
@@ -1625,16 +1637,24 @@ export class XolosWalletService {
     if (amountInSats <= 0) {
       throw new Error('El monto debe ser mayor a cero.')
     }
-    const trimmedMessage = message.trim()
+    const script = prepareTonalliScript(message)
+    const destinationError = xecSendDestinationError(destination)
+    if (destinationError) throw new Error(destinationError)
     const outputs: SendXecOutput[] = [
       { address: destination, amountSat: amountInSats },
       { address: XEC_TONALLI_TREASURY_ADDRESS, amountSat: TONALLI_SERVICE_FEE_SATS }
     ]
-    if (trimmedMessage.length > 0) {
-      // El xolo lleva tu mensaje grabado en piedra digital.
-      return wallet.sendOpReturn(trimmedMessage, '6d02', outputs, FEE_RATE_SATS_PER_BYTE)
+    if (!script) return wallet.sendXec(outputs)
+
+    // minimal-xec-wallet 2.0.2 allocates one byte too few for OP_PUSHDATA1.
+    // Replace only this wallet's encoder. Never capture per-send data here:
+    // sendOpReturn awaits initialization before it calls the encoder.
+    const { opReturn } = wallet as MinimalWalletCompatibilitySurface
+    if (typeof opReturn?.buildOpReturnScript !== 'function') {
+      throw new Error('El constructor OP_RETURN de la billetera no es compatible.')
     }
-    return wallet.sendXec(outputs)
+    opReturn.buildOpReturnScript = encodeTonalliMessage
+    return wallet.sendOpReturn(message, TONALLI_PREFIX_HEX, outputs, FEE_RATE_SATS_PER_BYTE)
   }
 
 
