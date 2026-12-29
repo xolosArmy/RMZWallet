@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link } from 'react-router-dom'
 import type { WsMsgClient } from 'chronik-client'
 import { useWallet } from '../context/useWallet'
+import TonalliMessages from '../components/TonalliMessages'
 import TopBar from '../components/TopBar'
 import { getChronik } from '../services/ChronikClient'
 import { mapChronikTxToRecord } from '../utils/txHistory'
@@ -13,7 +14,6 @@ const POLL_MEDIUM_MS = 15000
 const POLL_SLOW_MS = 60000
 const IDLE_TO_MEDIUM = 6
 const IDLE_TO_SLOW = 14
-const TONALLI_WINDOW_MS = 24 * 60 * 60 * 1000
 const WS_DEBOUNCE_MS = 400
 const ENABLE_CHRONIK_WS = (() => {
   const raw = import.meta.env.VITE_ENABLE_CHRONIK_WS
@@ -23,10 +23,17 @@ const ENABLE_CHRONIK_WS = (() => {
 })()
 
 function Dashboard() {
-  const navigate = useNavigate()
+  const { address, initialized } = useWallet()
+  // Remount the history and its subscriptions when changing or locking accounts.
+  return <AccountDashboard key={initialized ? address : null} />
+}
+
+function AccountDashboard() {
   const { address, balance, initialized, refreshBalances, rescanWallet, loading, error } = useWallet()
   const [txHistory, setTxHistory] = useState<TxRecord[]>([])
   const [txHistoryLoading, setTxHistoryLoading] = useState(false)
+  const [hasMore, setHasMore] = useState(false)
+  const nextPageRef = useRef(1)
   const [txHistoryError, setTxHistoryError] = useState<string | null>(null)
   const [isRescanning, setIsRescanning] = useState(false)
   const isFetchingRef = useRef(false)
@@ -45,10 +52,6 @@ function Dashboard() {
       refreshBalances()
     }
   }, [initialized, refreshBalances])
-
-  useEffect(() => {
-    txHistoryRef.current = txHistory
-  }, [txHistory])
 
   const isVisibleAndOnline = useCallback(() => {
     const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible'
@@ -85,7 +88,7 @@ function Dashboard() {
     [scheduleNextPoll]
   )
 
-  const loadHistory = useCallback(async () => {
+  const loadHistory = useCallback(async (older = false) => {
     if (!initialized || !address) return
     if (!isVisibleAndOnline()) {
       stopPolling()
@@ -96,38 +99,48 @@ function Dashboard() {
     setTxHistoryLoading(true)
     setTxHistoryError(null)
     try {
-      const history = await getChronik().address(address).history(0, HISTORY_PAGE_SIZE)
-      const records = history.txs.map(mapChronikTxToRecord)
-      const cutoffMs = Date.now() - TONALLI_WINDOW_MS
-      const filtered = records.filter((record) => {
-        if (record.opReturnApp !== 'tonalli' || !record.opReturnMessage) return false
-        if (!record.timestamp) return false
-        return record.timestamp * 1000 >= cutoffMs
-      })
-
+      const page = older ? nextPageRef.current : 0
+      const history = await getChronik().address(address).history(page, HISTORY_PAGE_SIZE)
       if (!mountedRef.current) return
 
-      const latest = filtered[0]
+      const records = history.txs.map(tx => mapChronikTxToRecord(tx, address))
+      const previous = txHistoryRef.current
+      let combined = records
+      if (older) {
+        const seen = new Set(previous.map(record => record.txid))
+        combined = previous.concat(records.filter(record => !seen.has(record.txid)))
+        nextPageRef.current = page + 1
+      } else if (nextPageRef.current > 1) {
+        // Poll only the newest page. Preserve loaded older entries across a shifted
+        // page boundary, but restart pagination if the two windows no longer overlap.
+        const start = records.findIndex(record => record.txid === previous[0]?.txid)
+        const overlap = records.slice(start)
+        if (start >= 0 && history.numPages > 1 &&
+            overlap.every((record, i) => record.txid === previous[i]?.txid)) {
+          combined = records.concat(previous.slice(overlap.length))
+        } else {
+          nextPageRef.current = 1
+        }
+      }
+      txHistoryRef.current = combined
+      setTxHistory(combined)
+      setHasMore(nextPageRef.current < history.numPages)
+      if (older) return
+
+      const latest = records[0]
       const latestTimestampMs = latest?.timestamp ? latest.timestamp * 1000 : 0
       const previousHead = lastSeenHeadRef.current
       const hasNewer =
         !!latest &&
         (!previousHead ||
           latest.txid !== previousHead.txid ||
-          filtered.length > previousHead.length ||
+          records.length > previousHead.length ||
           latestTimestampMs > previousHead.timestampMs)
 
       lastSeenHeadRef.current = {
         txid: latest?.txid,
-        length: filtered.length,
+        length: records.length,
         timestampMs: latestTimestampMs
-      }
-
-      const previous = txHistoryRef.current
-      const isSameLength = previous.length === filtered.length
-      const sameHead = previous[0]?.txid === latest?.txid
-      if (!isSameLength || !sameHead) {
-        setTxHistory(filtered)
       }
 
       if (hasNewer) {
@@ -276,44 +289,6 @@ function Dashboard() {
     }
   }, [address, initialized, setPollingInterval])
 
-  const formatTxTime = (timestamp: number | null) => {
-    if (!timestamp) return 'Fecha no disponible'
-    return new Date(timestamp * 1000).toLocaleString()
-  }
-
-  const formatAddressMiddle = (value: string, head = 10, tail = 8) => {
-    if (value.length <= head + tail + 3) return value
-    return `${value.slice(0, head)}...${value.slice(-tail)}`
-  }
-
-  const buildReplyPrefill = (message?: string) => {
-    if (!message) return ''
-    const trimmed = message.trim()
-    if (!trimmed) return ''
-    const characters = Array.from(trimmed)
-    const preview = characters.length > 40 ? characters.slice(0, 40).join('').trim() + '...' : trimmed
-    return `re: ${preview}`
-  }
-
-  const handleCopySender = async (value?: string) => {
-    if (!value) return
-    try {
-      await navigator.clipboard.writeText(value)
-    } catch {
-      // ignore clipboard failures
-    }
-  }
-
-  const handleReply = (tx: TxRecord) => {
-    if (!tx.senderAddress) return
-    const params = new URLSearchParams()
-    params.set('to', tx.senderAddress)
-    const prefill = buildReplyPrefill(tx.opReturnMessage)
-    if (prefill) params.set('msg', prefill)
-    params.set('replyTo', tx.txid)
-    navigate(`/send-xec?${params.toString()}`)
-  }
-
   if (!initialized) {
     return (
       <div className="page">
@@ -406,58 +381,13 @@ function Dashboard() {
         <div className="address-box" title={address || undefined} aria-label={address ? `Dirección eCash completa: ${address}` : undefined}>{address}</div>
       </div>
 
-      <div className="card">
-        <p className="muted">Historial reciente</p>
-        {txHistoryLoading && (
-          <p className="muted">{txHistory.length ? 'Actualizando...' : 'Cargando transacciones...'}</p>
-        )}
-        {txHistoryError && <div className="error">{txHistoryError}</div>}
-        {!txHistoryLoading && !txHistoryError && txHistory.length === 0 && (
-          <p className="muted">Aún no hay transacciones registradas.</p>
-        )}
-        <div className="tx-list">
-          {txHistory.map((tx) => (
-            <div key={tx.txid} className="tx-item">
-              <div className="address-box" title={tx.txid} aria-label={`TXID completo: ${tx.txid}`}>{tx.txid}</div>
-              <p className="muted tx-meta">{formatTxTime(tx.timestamp)}</p>
-              {tx.opReturnMessage && (
-                <div className="tx-opreturn">
-                  <span className="pill pill-ghost">
-                    {tx.opReturnApp === 'tonalli' ? 'Mensaje Tonalli' : 'OP_RETURN'}
-                  </span>
-                  <p className="tx-message" dir="auto">{tx.opReturnMessage}</p>
-                  {tx.opReturnApp === 'tonalli' && (
-                    <div className="tx-from">
-                      <span className="muted">Firmante:</span>
-                      <span
-                        className="tx-address"
-                        title={tx.senderAddress || undefined}
-                        aria-label={tx.senderAddress ? `Dirección completa del firmante: ${tx.senderAddress}` : undefined}
-                      >
-                        {tx.senderAddress ? formatAddressMiddle(tx.senderAddress) : 'unknown'}
-                      </span>
-                      {tx.senderAddress && (
-                        <div className="tx-actions">
-                          <button
-                            className="cta outline small"
-                            type="button"
-                            onClick={() => handleCopySender(tx.senderAddress)}
-                          >
-                            Copiar
-                          </button>
-                          <button className="cta small" type="button" onClick={() => handleReply(tx)}>
-                            Responder
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </div>
+      <TonalliMessages
+        records={txHistory}
+        loading={txHistoryLoading}
+        error={txHistoryError}
+        hasMore={hasMore}
+        onLoadMore={() => void loadHistory(true)}
+      />
 
       {loading && <div className="muted">Actualizando saldos...</div>}
       {error && <div className="error">{error}</div>}

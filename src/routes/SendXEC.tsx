@@ -1,11 +1,12 @@
 import type { FormEvent } from 'react'
 import { useEffect, useMemo, useState } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { useWallet } from '../context/useWallet'
 import TopBar from '../components/TopBar'
 import AliasResolutionStatus from '../components/AliasResolutionStatus'
 import { TONALLI_SERVICE_FEE_XEC, XEC_SATS_PER_XEC, XEC_TONALLI_TREASURY_ADDRESS } from '../config/xecFees'
 import { useAliasResolution } from '../hooks/useAliasResolution'
+import { rememberMessageAlias } from '../hooks/useMessageAlias'
 import { toXecAlias } from '../utils/alias'
 import { xecSendDestinationError } from '../utils/ecashAddress'
 import { inspectTonalliMessage, MAX_TONALLI_MESSAGE_BYTES } from '../utils/opReturn'
@@ -60,6 +61,14 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
     ? aliasResolution.resolvedAddress
     : null
 
+  const { aliasRecord } = aliasResolution
+  useEffect(() => {
+    if (destinationAddress && aliasRecord?.address === destinationAddress &&
+        resolvedAlias && toXecAlias(aliasRecord.alias) === resolvedAlias) {
+      rememberMessageAlias(aliasRecord)
+    }
+  }, [aliasRecord, destinationAddress, resolvedAlias])
+
   const destinationError = destinationAddress ? xecSendDestinationError(destinationAddress) : null
   const amountInSats = Math.round(amount * XEC_SATS_PER_XEC)
   const { byteLength, error: messageError } = inspectTonalliMessage(message)
@@ -85,6 +94,10 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
   useEffect(() => {
     if (!request) return
     let cancelled = false
+    const timeout = window.setTimeout(() => {
+      cancelled = true
+      setEstimate({ request, error: 'Se agotó el tiempo para calcular la tarifa de red.' })
+    }, 15000)
     const runEstimate = async () => {
       try {
         const quote = await estimateXecSend(request.amountInSats, request.message)
@@ -93,11 +106,14 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
         if (cancelled) return
         const error = err instanceof Error && err.message ? err.message : 'No se pudo calcular la tarifa.'
         setEstimate({ request, error })
+      } finally {
+        window.clearTimeout(timeout)
       }
     }
 
     void runEstimate()
     return () => {
+      window.clearTimeout(timeout)
       cancelled = true
     }
   }, [estimateXecSend, request])
@@ -161,7 +177,12 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
         </div>
       </header>
 
-      {!backupVerified && (
+      {!initialized ? (
+        <div className="error">
+          Para calcular la tarifa y enviar XEC, <Link to="/onboarding/unlock">desbloquea tu wallet</Link> o{' '}
+          <Link to="/onboarding">configúrala</Link>.
+        </div>
+      ) : !backupVerified && (
         <div className="error">
           Debes completar el onboarding y el respaldo de tu frase semilla antes de poder enviar XEC.
         </div>
@@ -221,7 +242,9 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
           </div>
           <div>
             <span>Tarifa de red (dinámica)</span>
-            <strong>{quote ? `${formatXecFromSats(quote.networkFeeSats)} XEC` : '—'}</strong>
+            <strong aria-live="polite">
+              {quote ? `${formatXecFromSats(quote.networkFeeSats)} XEC` : request && !currentEstimate ? 'Calculando…' : '—'}
+            </strong>
           </div>
           <div>
             <span>Tarifa de servicio Tonalli (fija)</span>
