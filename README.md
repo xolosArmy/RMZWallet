@@ -14,6 +14,10 @@ Tonalli Wallet es una wallet soberana, open source y no custodial para eCash. Tu
   - En **Enviar XEC**, el mensaje opcional es público. El contador admite hasta 218 bytes UTF-8. El texto se conserva completo o se pide editarlo antes de firmar. Un campo vacío o con solo espacios envía XEC sin mensaje.
   - Esta ruta admite destinos eCash P2PKH de 20 bytes, también mediante alias. Una dirección P2SH requiere otro constructor de pagos.
   - El prefijo `6d02` y el texto forman un solo bloque de datos. Desde 74 bytes de texto se usa `OP_PUSHDATA1`. Con 218 bytes, el script completo ocupa 223 bytes.
+- **Tonalli Messages** en Inicio agrupa mensajes públicos por dirección eCash completa. Muestra los enviados y recibidos en orden cronológico. Pulsa **Buscar mensajes anteriores** para consultar otras 25 transacciones.
+  - Si usaste un alias confirmado en Enviar XEC, se muestra durante cinco minutos en esa sesión. **Buscar alias .xec** consulta bajo petición las últimas 100 transacciones del contacto y verifica el registro con alias.ecash.mx. Si no logra confirmarlo, conserva la dirección.
+  - Los enlaces HTTP y HTTPS abren otra pestaña. Verifica el dominio antes de abrirlos. La wallet no descarga vistas previas.
+  - **Responder** y **Escribir de nuevo** abren el formulario con la dirección del contacto. Revisa el monto, la tarifa de red y los 55 XEC de servicio antes de enviar. Los cobros de servicio por sí solos no generan conversaciones. Las operaciones ambiguas se muestran sin opción de respuesta.
 - eTokens Xolos RMZ y Firma Alpha integrados para consulta; Firma Alpha incluye mercado XEC ↔ FIRMA en Agora.
 - NFTs de linaje y coleccionables cuando la configuración NFT del entorno está disponible.
 - Alias .xec mediante el flujo de registro soportado por la app.
