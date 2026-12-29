@@ -1,4 +1,57 @@
+import { fromHex, OP_RETURN, pushBytesOp, Script } from 'ecash-lib'
+
 export const TONALLI_PREFIX_HEX = '6d02'
+
+// Tonalli XEC messages use ONE push of 6d02 || text, not two separate pushes.
+// Standard relay limits the complete script, including OP_RETURN, PUSHDATA1 and its size.
+const PREFIX = fromHex(TONALLI_PREFIX_HEX)
+const MAX_RELAY_SCRIPT_BYTES = 223
+export const MAX_TONALLI_MESSAGE_BYTES = MAX_RELAY_SCRIPT_BYTES - 3 - PREFIX.length
+const utf8 = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+
+// Reject lone surrogates (TextEncoder would silently replace them), directional
+// overrides and non-text controls. Keep tabs, newlines, accents and emoji intact.
+const invalidText = /[\p{Cs}\p{Bidi_Control}]|(?![\t\n\r])\p{Cc}/u
+
+export function inspectTonalliMessage(message: string) {
+  const bytes = utf8.encode(message)
+  const byteLength = bytes.length
+  let error: string | null = null
+  if (byteLength > MAX_TONALLI_MESSAGE_BYTES) {
+    error = 'El mensaje supera el máximo de ' + MAX_TONALLI_MESSAGE_BYTES + ' bytes UTF-8.'
+  } else if (invalidText.test(message)) {
+    error = 'El mensaje contiene caracteres de control o texto Unicode no válido.'
+  }
+  return { bytes, byteLength, error }
+}
+
+export function prepareTonalliScript(message: string): Uint8Array | null {
+  const { bytes, error } = inspectTonalliMessage(message)
+  if (error) throw new Error(error)
+  if (!message.trim()) return null
+  const data = new Uint8Array(PREFIX.length + bytes.length)
+  data.set(PREFIX)
+  data.set(bytes, PREFIX.length)
+  const script = Script.fromOps([OP_RETURN, pushBytesOp(data)]).bytecode
+  if (script.length > MAX_RELAY_SCRIPT_BYTES) throw new Error('OP_RETURN demasiado grande.')
+  return script
+}
+
+export function tonalliOutputBytes(message: string) {
+  const script = prepareTonalliScript(message)
+  // 8 bytes for the amount, 1 CompactSize byte for a script of at most 223 bytes.
+  return script ? 8 + 1 + script.length : 0
+}
+
+function decodeTonalliText(hex: string) {
+  try {
+    const text = decoder.decode(fromHex(hex))
+    return invalidText.test(text) ? '' : text
+  } catch {
+    return ''
+  }
+}
 
 const OP_RETURN_HEX = '6a'
 const MAX_SCRIPT_BYTES = 10000
@@ -81,6 +134,6 @@ export const decodeOpReturn = (scriptHex: string): { prefix?: string; message?: 
     messageHex = payloadHex.slice(TONALLI_PREFIX_HEX.length)
   }
 
-  const message = decodePrintableAscii(messageHex)
+  const message = prefix ? decodeTonalliText(messageHex) : decodePrintableAscii(messageHex)
   return { prefix, message: message || undefined }
 }

@@ -6,33 +6,9 @@ import TopBar from '../components/TopBar'
 import AliasResolutionStatus from '../components/AliasResolutionStatus'
 import { TONALLI_SERVICE_FEE_XEC, XEC_SATS_PER_XEC, XEC_TONALLI_TREASURY_ADDRESS } from '../config/xecFees'
 import { useAliasResolution } from '../hooks/useAliasResolution'
-
-const MAX_OP_RETURN_BYTES = 221
-const MAX_PREFILL_CHARS = 140
-
-const sanitizeOpReturnMessage = (value: string) => {
-  let sanitized = ''
-  let byteCount = 0
-
-  for (const char of value) {
-    const code = char.charCodeAt(0)
-    if (code < 0x20 || code > 0x7e) {
-      continue
-    }
-    if (byteCount >= MAX_OP_RETURN_BYTES) {
-      break
-    }
-    sanitized += char
-    byteCount += 1
-  }
-
-  return sanitized
-}
-
-const sanitizePrefillMessage = (value: string) => {
-  const sanitized = sanitizeOpReturnMessage(value)
-  return sanitized.slice(0, MAX_PREFILL_CHARS)
-}
+import { toXecAlias } from '../utils/alias'
+import { xecSendDestinationError } from '../utils/ecashAddress'
+import { inspectTonalliMessage, MAX_TONALLI_MESSAGE_BYTES } from '../utils/opReturn'
 
 type SendXecPrefill = {
   destination: string
@@ -47,7 +23,7 @@ const parseSendXecPrefill = (search: string): SendXecPrefill => {
   const replyTo = params.get('replyTo')
   return {
     destination: to ? to.trim() : '',
-    message: msg ? sanitizePrefillMessage(msg) : '',
+    message: msg ?? '',
     replyToTxid: replyTo ? replyTo.trim() : null
   }
 }
@@ -58,6 +34,12 @@ type SendXecFormProps = {
   initialReplyToTxid: string | null
 }
 
+type FeeEstimate = {
+  request: { amountInSats: number; message: string; attempt: number }
+  quote?: { networkFeeSats: number; totalCostSats: number }
+  error?: string
+}
+
 function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }: SendXecFormProps) {
   const { sendXEC, estimateXecSend, initialized, backupVerified, loading, error, balance } = useWallet()
   const [destination, setDestination] = useState(initialDestination)
@@ -66,11 +48,30 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
   const [txid, setTxid] = useState<string | null>(null)
   const [replyToTxid] = useState<string | null>(initialReplyToTxid)
   const [localError, setLocalError] = useState<string | null>(null)
-  const [estimatedFeeSats, setEstimatedFeeSats] = useState<number | null>(null)
-  const [estimatedTotalSats, setEstimatedTotalSats] = useState<number | null>(null)
+  const [estimate, setEstimate] = useState<FeeEstimate | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const aliasResolution = useAliasResolution(destination)
+  // A debounced lookup can still expose the previous recipient as confirmed.
+  const resolvedAlias = aliasResolution.alias ? toXecAlias(aliasResolution.alias) : null
+  const matchesDestination = aliasResolution.inputType === 'alias'
+    ? resolvedAlias !== null && resolvedAlias === toXecAlias(destination)
+    : aliasResolution.inputType === 'ecash-address' && aliasResolution.resolvedAddress === destination.trim()
+  const destinationAddress = aliasResolution.status === 'confirmed' && matchesDestination
+    ? aliasResolution.resolvedAddress
+    : null
 
+  const destinationError = destinationAddress ? xecSendDestinationError(destinationAddress) : null
   const amountInSats = Math.round(amount * XEC_SATS_PER_XEC)
+  const { byteLength, error: messageError } = inspectTonalliMessage(message)
+  const request = useMemo(
+    () => initialized && backupVerified && amountInSats > 0 && !messageError
+      ? { amountInSats, message, attempt }
+      : null,
+    [initialized, backupVerified, amountInSats, message, messageError, attempt]
+  )
+  // A quote is usable only for the exact request still on screen.
+  const currentEstimate = estimate?.request === request ? estimate : null
+  const quote = currentEstimate?.quote
   const formatXecFromSats = (sats: number) => (sats / XEC_SATS_PER_XEC).toFixed(2)
   const formatXecValue = (xec: number) => xec.toFixed(2)
   const shortenedCommission = `${XEC_TONALLI_TREASURY_ADDRESS.slice(0, 12)}...${XEC_TONALLI_TREASURY_ADDRESS.slice(-6)}`
@@ -78,42 +79,32 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
     initialized &&
     backupVerified &&
     !loading &&
-    amountInSats > 0 &&
-    aliasResolution.status === 'confirmed' &&
-    Boolean(aliasResolution.resolvedAddress)
+    Boolean(quote) &&
+    !destinationError && Boolean(destinationAddress)
 
   useEffect(() => {
+    if (!request) return
     let cancelled = false
     const runEstimate = async () => {
-      if (!initialized || !backupVerified || !amountInSats || amountInSats <= 0) {
-        if (!cancelled) {
-          setEstimatedFeeSats(null)
-          setEstimatedTotalSats(null)
-        }
-        return
-      }
-
       try {
-        const quote = await estimateXecSend(amountInSats, message)
+        const quote = await estimateXecSend(request.amountInSats, request.message)
+        if (!cancelled) setEstimate({ request, quote })
+      } catch (err) {
         if (cancelled) return
-        setEstimatedFeeSats(quote.networkFeeSats)
-        setEstimatedTotalSats(quote.totalCostSats)
-      } catch {
-        if (cancelled) return
-        setEstimatedFeeSats(null)
-        setEstimatedTotalSats(null)
+        const error = err instanceof Error && err.message ? err.message : 'No se pudo calcular la tarifa.'
+        setEstimate({ request, error })
       }
     }
 
     void runEstimate()
-
     return () => {
       cancelled = true
     }
-  }, [amountInSats, backupVerified, estimateXecSend, initialized, message])
+  }, [estimateXecSend, request])
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
+    if (destinationError || messageError || !quote || loading) return
     setLocalError(null)
     setTxid(null)
 
@@ -122,8 +113,7 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
       return
     }
 
-    const destinationAddress = aliasResolution.resolvedAddress
-    if (aliasResolution.status !== 'confirmed' || !destinationAddress) {
+    if (!destinationAddress) {
       setLocalError(aliasResolution.errorMessage || 'El destinatario debe resolverse antes de enviar.')
       return
     }
@@ -143,19 +133,7 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
       return
     }
 
-    let totalToCheck = estimatedTotalSats
-    if (!totalToCheck) {
-      try {
-        const quote = await estimateXecSend(amountInSats, message)
-        totalToCheck = quote.totalCostSats
-        setEstimatedFeeSats(quote.networkFeeSats)
-        setEstimatedTotalSats(quote.totalCostSats)
-      } catch (err) {
-        setLocalError((err as Error).message)
-        return
-      }
-    }
-
+    const totalToCheck = quote.totalCostSats
     const totalToCheckBig = BigInt(Math.round(totalToCheck))
     if (totalToCheckBig > balance.xec) {
       setLocalError(
@@ -170,10 +148,6 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
     } catch (err) {
       setLocalError((err as Error).message)
     }
-  }
-
-  const handleMessageChange = (value: string) => {
-    setMessage(sanitizeOpReturnMessage(value))
   }
 
   return (
@@ -206,7 +180,11 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
           onChange={(e) => setDestination(e.target.value)}
           placeholder="ecash:... o xolosarmy.xec"
         />
-        <AliasResolutionStatus resolution={aliasResolution} />
+        {destinationError
+          ? <div className="error" role="alert">{destinationError}</div>
+          : (aliasResolution.status !== 'confirmed' || matchesDestination) && (
+            <AliasResolutionStatus resolution={aliasResolution} />
+          )}
 
         <label htmlFor="amount">Monto XEC</label>
         <input
@@ -223,11 +201,18 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
         <textarea
           id="opreturn-message"
           value={message}
-          onChange={(e) => handleMessageChange(e.target.value)}
+          onChange={(e) => setMessage(e.target.value)}
+          aria-invalid={Boolean(messageError)}
+          aria-describedby="message-bytes message-public"
+          aria-errormessage={messageError ? 'message-error' : undefined}
           placeholder="(opcional) Mensaje público OP_RETURN"
           rows={3}
         />
-        <p className="muted">Este mensaje será público y quedará grabado en la blockchain de eCash.</p>
+        <span id="message-bytes" className="muted" aria-live="polite">
+          {byteLength} / {MAX_TONALLI_MESSAGE_BYTES} bytes UTF-8
+        </span>
+        {messageError && <div id="message-error" className="error" role="alert">{messageError}</div>}
+        <p id="message-public" className="muted">Este mensaje será público y quedará grabado en la blockchain de eCash.</p>
 
         <div className="fee-breakdown">
           <div>
@@ -236,7 +221,7 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
           </div>
           <div>
             <span>Tarifa de red (dinámica)</span>
-            <strong>{estimatedFeeSats !== null ? `${formatXecFromSats(estimatedFeeSats)} XEC` : '—'}</strong>
+            <strong>{quote ? `${formatXecFromSats(quote.networkFeeSats)} XEC` : '—'}</strong>
           </div>
           <div>
             <span>Tarifa de servicio Tonalli (fija)</span>
@@ -247,7 +232,7 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
           </div>
           <div className="total-line">
             <span>Total a deducir</span>
-            <strong>{estimatedTotalSats !== null ? `${formatXecFromSats(estimatedTotalSats)} XEC` : '—'}</strong>
+            <strong>{quote ? `${formatXecFromSats(quote.totalCostSats)} XEC` : '—'}</strong>
           </div>
           <p className="muted note">
             La tarifa de red se calcula en tiempo real y la tarifa Tonalli es fija. Se enviarán salidas a destinatario y
@@ -255,6 +240,12 @@ function SendXECForm({ initialDestination, initialMessage, initialReplyToTxid }:
           </p>
         </div>
 
+        {currentEstimate?.error && (
+          <div className="error" role="alert">
+            {currentEstimate.error}
+            <button type="button" onClick={() => setAttempt((n) => n + 1)}>Reintentar estimación</button>
+          </div>
+        )}
         <div className="actions">
           <button className="cta" type="submit" disabled={!canSubmit}>
             Enviar

@@ -5,6 +5,7 @@ import type { AliasReservedUtxo, WalletBalance, WalletRescanOptions } from '../s
 import type { AliasRegistrationData } from '@xolosarmy/tonalli-core'
 import { getChronik } from '../services/ChronikClient'
 import { computeNetworkFeeSats, MIN_NETWORK_FEE_SATS, TONALLI_SERVICE_FEE_SATS, XEC_DUST_SATS } from '../config/xecFees'
+import { tonalliOutputBytes } from '../utils/opReturn'
 import { parseTokenAmount } from '../utils/tokenFormat'
 import { FIRMA_ALPHA } from '../config/firmaAlpha'
 import type { FirmaSendPreview } from '../services/firmaAlphaSend'
@@ -19,7 +20,6 @@ const P2PKH_INPUT_BYTES = 148
 const P2PKH_OUTPUT_BYTES = 34
 const TX_OVERHEAD_BYTES = 10
 const MAX_FEE_ITERATIONS = 5
-const OP_RETURN_PREFIX_HEX = '6d02'
 
 type SpendableUtxo = {
   sats: bigint
@@ -52,23 +52,6 @@ const selectUtxos = (utxos: SpendableUtxo[], requiredSats: bigint) => {
   }
 
   return { selected, accumulated }
-}
-
-const calcPushdataBytes = (length: number) => {
-  if (length <= 75) return 1 + length
-  if (length <= 255) return 2 + length
-  if (length <= 65535) return 3 + length
-  return 5 + length
-}
-
-const calcOpReturnOutputBytes = (message: string, prefixHex: string) => {
-  if (!message.trim()) return 0
-  const messageBytes = new TextEncoder().encode(message).length
-  const prefixBytes = Math.ceil(prefixHex.length / 2)
-  const payloadBytes = prefixBytes + messageBytes
-  const scriptBytes = 1 + calcPushdataBytes(payloadBytes)
-  const scriptLenBytes = scriptBytes < 253 ? 1 : scriptBytes <= 0xffff ? 3 : 5
-  return 8 + scriptLenBytes + scriptBytes
 }
 
 const buildXecPlan = (amountSats: number, utxos: SpendableUtxo[], opReturnOutputBytes = 0): XecPlan => {
@@ -482,9 +465,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         throw new Error('No se encontró la dirección de la billetera.')
       }
 
-      const opReturnOutputBytes = message.trim()
-        ? calcOpReturnOutputBytes(message, OP_RETURN_PREFIX_HEX)
-        : 0
+      const opReturnOutputBytes = tonalliOutputBytes(message)
 
       const chronik = getChronik()
       const scriptUtxos = await chronik.address(changeAddress).utxos()

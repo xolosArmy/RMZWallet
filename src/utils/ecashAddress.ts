@@ -8,6 +8,20 @@ export type SenderDetails = {
   type: SenderType
 }
 
+// minimal-xec-wallet 2.0.2 constructs P2PKH outputs in both XEC paths.
+// Never reinterpret a different script type (e.g. a P2SH reply address).
+export function xecSendDestinationError(address: string): string | null {
+  try {
+    const recipient = Address.fromCashAddress(address)
+    if (recipient.prefix === 'ecash' && recipient.type === 'p2pkh' && recipient.hash.length === 40) {
+      return null
+    }
+    return 'Esta ruta de envío solo admite direcciones eCash P2PKH de 20 bytes.'
+  } catch {
+    return 'La dirección eCash de destino no es válida.'
+  }
+}
+
 const normalizeEcashAddress = (value: string): SenderDetails | null => {
   try {
     const parsed = Address.parse(value.trim())
